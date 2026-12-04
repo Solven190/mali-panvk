@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <errno.h>
+#include <string.h>
+
 #include "genxml/decode.h"
 
 #include "vulkan/util/vk_util.h"
@@ -349,9 +352,18 @@ panvk_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
 
    void *addr =
       pan_kmod_bo_mmap(mem->bo, PROT_READ | PROT_WRITE, map_flags, host_addr);
-   if (addr == MAP_FAILED)
+   if (addr == MAP_FAILED) {
+      int err = errno;
+      if (pMemoryMapInfo->flags & VK_MEMORY_MAP_PLACED_BIT_EXT) {
+         panvk_diag_log("placed map failed: addr=%p offset=0x%" PRIx64
+                        " size=0x%" PRIx64 " bo_size=0x%" PRIx64
+                        " errno=%d (%s)",
+                        host_addr, offset, size, mem->bo->size,
+                        err, strerror(err));
+      }
       return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
                           "Memory object couldn't be mapped.");
+   }
 
    assert(!host_addr || addr == host_addr);
    mem->addr.host = addr;

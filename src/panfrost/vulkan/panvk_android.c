@@ -28,7 +28,7 @@
 #include "vk_util.h"
 
 /* Swapchain diagnostic log. */
-static void
+void
 panvk_diag_log(const char *fmt, ...)
 {
    char buf[1024];

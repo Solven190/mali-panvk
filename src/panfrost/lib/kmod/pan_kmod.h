@@ -742,9 +742,12 @@ pan_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
       return MAP_FAILED;
 
    host_addr = bo->dev->ops->bo_mmap(bo, prot, flags, host_addr);
-   if (host_addr == MAP_FAILED)
+   if (host_addr == MAP_FAILED) {
+      int err = errno;
       mesa_loge("mmap(..., size=%" PRIu64 ", prot=%d, flags=0x%x) failed: %s",
-                bo->size, prot, flags, strerror(errno));
+                bo->size, prot, flags, strerror(err));
+      errno = err;
+   }
 
    return host_addr;
 }

@@ -37,6 +37,8 @@ VkResult panvk_android_allocate_ahb_memory(
    VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
    const VkAllocationCallbacks *pAllocator, VkDeviceMemory *pMemory);
 
+void panvk_diag_log(const char *fmt, ...);
+
 #else /* VK_USE_PLATFORM_ANDROID_KHR */
 
 static inline bool
@@ -75,6 +77,12 @@ panvk_android_allocate_ahb_memory(VkDevice device,
                                   VkDeviceMemory *pMemory)
 {
    return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+static inline void
+panvk_diag_log(const char *fmt, ...)
+{
+   (void)fmt;
 }
 
 #endif /* VK_USE_PLATFORM_ANDROID_KHR */
