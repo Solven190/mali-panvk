@@ -4,7 +4,6 @@ name: Build PanVK driver
 # (a zip with meta.json, libvulkan_panfrost.so and NOTICE.txt) as an artifact,
 # for emulators and launchers that load custom Vulkan drivers from a zip.
 # Triggered on every push to main, on pull requests, and manually.
-
 on:
   push:
     branches: [main]
@@ -21,10 +20,8 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3-mako python3-packaging python3-yaml llvm-21-dev libclang-21-dev clang-21 libclc-21-dev libllvmspirvlib-21-dev
+          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3-mako python3-packaging python3-yaml llvm-18-dev libclang-18-dev clang-18 libclc-18-dev libllvmspirvlib-18-dev
 
       - name: Download Android NDK r29
         run: |
