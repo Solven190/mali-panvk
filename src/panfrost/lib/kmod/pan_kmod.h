@@ -492,6 +492,19 @@ struct pan_kmod_ops {
    /* Map the buffer object to device memory. */
    void *(*bo_mmap)(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr);
 
+   /* Unmap a mapping returned by bo_mmap. This method is optional. When absent, the mapping
+    * is dropped with a plain munmap. A backend whose bo_mmap returns a mapping it owns (the
+    * allocation's own CPU mapping, or a placed alias) implements this to drop only the alias.
+    */
+   int (*bo_munmap)(struct pan_kmod_bo *bo, void *host_addr, uint64_t size);
+
+   /* Cache maintenance of a BO's CPU mapping after CPU access. This method is optional.
+    * When present and returning true, the backend performed the sync and the generic
+    * userspace flush is skipped. flush is true for a CPU-cache flush (the CPU wrote) and
+    * false for flush-and-invalidate (the GPU wrote).
+    */
+   bool (*bo_map_sync)(struct pan_kmod_bo *bo, bool flush);
+
    /* Flush the pending BO map syncs. */
    int (*flush_bo_map_syncs)(struct pan_kmod_dev *dev);
 
@@ -750,6 +763,17 @@ pan_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
    }
 
    return host_addr;
+}
+
+static inline int
+pan_kmod_bo_munmap(struct pan_kmod_bo *bo, void *host_addr, uint64_t size)
+{
+   /* A backend that owns the mapping (its own CPU mapping, or a placed alias) decides what
+    * to drop. The others map fresh at map time, so a plain munmap is the drop. */
+   if (bo->dev->ops->bo_munmap)
+      return bo->dev->ops->bo_munmap(bo, host_addr, size);
+
+   return os_munmap(host_addr, size);
 }
 
 static inline bool

@@ -255,6 +255,13 @@ pan_kmod_queue_bo_map_sync(struct pan_kmod_bo *bo, uint64_t bo_offset,
        (bo->flags & PAN_KMOD_BO_FLAG_IO_COHERENT))
       return;
 
+   /* A backend that owns the sync (a dma-buf BO) performs it itself, and the
+    * userspace flush below is skipped.
+    */
+   if (dev->ops->bo_map_sync &&
+       dev->ops->bo_map_sync(bo, type == PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH))
+      return;
+
    /* If we have userspace cache flushing ops, use them instead of trapping
     * through to the kernel.
     */
