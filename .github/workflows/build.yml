@@ -4,6 +4,7 @@ name: Build PanVK driver
 # (a zip with meta.json, libvulkan_panfrost.so and NOTICE.txt) as an artifact,
 # for emulators and launchers that load custom Vulkan drivers from a zip.
 # Triggered on every push to main, on pull requests, and manually.
+
 on:
   push:
     branches: [main]
@@ -14,7 +15,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    
     steps:
       - name: Check out
         uses: actions/checkout@v4
