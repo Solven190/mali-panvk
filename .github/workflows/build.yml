@@ -1,0 +1,42 @@
+name: Build PanVK driver
+
+# Builds the driver for Android (arm64, API 31) and uploads the dist/ package
+# (a zip with meta.json, libvulkan_panfrost.so and NOTICE.txt) as an artifact,
+# for emulators and launchers that load custom Vulkan drivers from a zip.
+# Triggered on every push to main, on pull requests, and manually.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3-mako python3-packaging python3-yaml llvm-21-dev libclang-21-dev clang-21 libclc-21-dev libllvmspirvlib-21-dev
+
+      - name: Download Android NDK r29
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          unzip -q android-ndk-r29-linux.zip
+          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r29" >> "$GITHUB_ENV"
+
+      - name: Build driver
+        run: ./build.sh "$ANDROID_NDK_HOME"
+
+      - name: Upload driver package
+        uses: actions/upload-artifact@v4
+        with:
+          name: panvk-driver
+          path: dist/
