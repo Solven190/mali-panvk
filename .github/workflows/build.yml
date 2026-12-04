@@ -22,7 +22,12 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3-mako python3-packaging python3-yaml llvm-18-dev libclang-18-dev clang-18 libclc-18-dev libllvmspirvlib-18-dev
+          sudo apt-get install -y ninja-build glslang-tools pkg-config python3-mako python3-packaging python3-yaml llvm-18-dev libclang-18-dev clang-18 libclc-18-dev libllvmspirvlib-18-dev
+
+      - name: Install Meson
+        run: |
+          python3 -m pip install --user --upgrade meson
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Download Android NDK r29
         run: |
