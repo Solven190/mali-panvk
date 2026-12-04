@@ -14,6 +14,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <unistd.h>
 
 #include "util/log.h"
@@ -25,6 +26,47 @@
 #include "vk_common_entrypoints.h"
 #include "vk_device_memory.h"
 #include "vk_util.h"
+
+/* Swapchain diagnostic log. */
+static void
+panvk_diag_log(const char *fmt, ...)
+{
+   char buf[1024];
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+
+   mesa_logi("panvk_diag: %s", buf);
+
+   static char path[512] = "/sdcard/Download/panvk_diag.txt";
+   static bool path_settled = false;
+   static bool header_written = false;
+
+   FILE *f = fopen(path, "a");
+   if (!f && !path_settled) {
+      path_settled = true;
+      char pkg[256] = {0};
+      FILE *cmd = fopen("/proc/self/cmdline", "r");
+      if (cmd) {
+         (void)fread(pkg, 1, sizeof(pkg) - 1, cmd);
+         fclose(cmd);
+      }
+      if (pkg[0])
+         snprintf(path, sizeof(path), "/sdcard/Android/data/%s/files/panvk_diag.txt", pkg);
+      f = fopen(path, "a");
+   }
+   if (!f) {
+      mesa_logi("panvk_diag: cannot open %s", path);
+      return;
+   }
+   if (!header_written) {
+      header_written = true;
+      fprintf(f, "panvk_diag: swapchain diagnostic (one line per image)\n");
+   }
+   fprintf(f, "%s\n", buf);
+   fclose(f);
+}
 
 bool
 panvk_android_is_gralloc_image(const VkImageCreateInfo *pCreateInfo)
@@ -131,8 +173,19 @@ panvk_android_anb_init(struct panvk_device *dev,
    assert(vk_find_struct_const(create_info->pNext, NATIVE_BUFFER_ANDROID));
    result = vk_android_get_anb_layout(create_info, &mod_info, layouts,
                                       PANVK_MAX_PLANES);
-   if (result != VK_SUCCESS)
+   if (result != VK_SUCCESS) {
+      panvk_diag_log("anb: layout failed result=%d", result);
       return result;
+   }
+
+   const VkNativeBufferANDROID *native_buffer =
+      vk_find_struct_const(create_info->pNext, NATIVE_BUFFER_ANDROID);
+   panvk_diag_log("anb: format=%d extent=%ux%u usage=0x%x modifier=0x%llx planes=%u layout0 offset=%llu rowPitch=%llu halFormat=%d stride=%d grallocUsage=0x%x",
+                  create_info->format, create_info->extent.width, create_info->extent.height,
+                  create_info->usage, (unsigned long long)mod_info.drmFormatModifier,
+                  mod_info.drmFormatModifierPlaneCount,
+                  (unsigned long long)layouts[0].offset, (unsigned long long)layouts[0].rowPitch,
+                  native_buffer->format, native_buffer->stride, native_buffer->usage);
 
    mod_info.pNext = create_info->pNext;
    const VkExternalMemoryImageCreateInfo external_info = {
@@ -241,8 +294,18 @@ panvk_android_ahb_image_init(struct AHardwareBuffer *ahb,
    VkSubresourceLayout layouts[PANVK_MAX_PLANES];
    result =
       vk_android_get_ahb_layout(ahb, &mod_info, layouts, PANVK_MAX_PLANES);
-   if (result != VK_SUCCESS)
+   if (result != VK_SUCCESS) {
+      panvk_diag_log("ahb: layout failed result=%d", result);
       return result;
+   }
+   AHardwareBuffer_Desc desc;
+   AHardwareBuffer_describe(ahb, &desc);
+   panvk_diag_log("ahb: format=%d extent=%ux%u usage=0x%llx modifier=0x%llx planes=%u layout0 offset=%llu rowPitch=%llu stride=%u",
+                  desc.format, desc.width, desc.height,
+                  (unsigned long long)desc.usage, (unsigned long long)mod_info.drmFormatModifier,
+                  mod_info.drmFormatModifierPlaneCount,
+                  (unsigned long long)layouts[0].offset, (unsigned long long)layouts[0].rowPitch,
+                  desc.stride);
    __vk_append_struct(img->vk.android_deferred_create_info, &mod_info);
 
    VkExternalMemoryImageCreateInfo external_info = {
@@ -427,14 +490,23 @@ panvk_GetSwapchainGrallocUsageANDROID(VkDevice device, VkFormat format,
 {
    VkResult result =
       vk_common_GetSwapchainGrallocUsageANDROID(device, format, imageUsage, grallocUsage);
-   if (result == VK_SUCCESS && panvk_android_is_kbase(device)) {
-      *grallocUsage |= MALI_GRALLOC_USAGE_NO_AFBC | GRALLOC_USAGE_HW_COMPOSER;
-      /* MediaTek's allocator gives a render + texture + composer buffer 32x8 SPLIT
-       * AFBC (usage 0xb00), which the display cannot scan out. Without the
-       * texture bit the usage is 0xa00 and the allocator gives 16x16, which is
-       * displayable. The swapchain image is never sampled (its Vulkan usage
-       * carries no texture bit), so nothing needs HW_TEXTURE here. */
-      *grallocUsage &= ~GRALLOC_USAGE_HW_TEXTURE;
+   if (result == VK_SUCCESS) {
+      int in_usage = *grallocUsage;
+      bool kbase = panvk_android_is_kbase(device);
+      if (kbase) {
+         *grallocUsage |= MALI_GRALLOC_USAGE_NO_AFBC | GRALLOC_USAGE_HW_COMPOSER;
+         /* MediaTek's allocator gives a render + texture + composer buffer 32x8 SPLIT
+          * AFBC (usage 0xb00), which the display cannot scan out. Without the
+          * texture bit the usage is 0xa00 and the allocator gives 16x16, which is
+          * displayable. The swapchain image is never sampled (its Vulkan usage
+          * carries no texture bit), so nothing needs HW_TEXTURE here. */
+         *grallocUsage &= ~GRALLOC_USAGE_HW_TEXTURE;
+      }
+      panvk_diag_log("usage0: format=%d imageUsage=0x%x in=0x%x out=0x%x kbase=%d",
+                     format, imageUsage, in_usage, *grallocUsage, kbase);
+   } else {
+      panvk_diag_log("usage0: format=%d imageUsage=0x%x result=%d",
+                     format, imageUsage, result);
    }
    return result;
 }
@@ -450,13 +522,26 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
    VkResult result = vk_common_GetSwapchainGrallocUsage2ANDROID(
       device, format, imageUsage, swapchainImageUsage, grallocConsumerUsage,
       grallocProducerUsage);
-   if (result == VK_SUCCESS && panvk_android_is_kbase(device)) {
-      *grallocProducerUsage |= MALI_GRALLOC_USAGE_NO_AFBC;
-      *grallocConsumerUsage |= GRALLOC_USAGE_HW_COMPOSER;
-      /* As above: drop the texture consumer bit so the gralloc1 usage matches
-       * the gralloc0 0xa00 (render + composer, no texture) and the allocator
-       * gives 16x16 instead of 32x8 SPLIT. */
-      *grallocConsumerUsage &= ~GRALLOC1_CONSUMER_USAGE_GPU_TEXTURE;
+   if (result == VK_SUCCESS) {
+      uint64_t in_consumer = *grallocConsumerUsage;
+      uint64_t in_producer = *grallocProducerUsage;
+      bool kbase = panvk_android_is_kbase(device);
+      if (kbase) {
+         *grallocProducerUsage |= MALI_GRALLOC_USAGE_NO_AFBC;
+         *grallocConsumerUsage |= GRALLOC_USAGE_HW_COMPOSER;
+         /* As above: drop the texture consumer bit so the gralloc1 usage matches
+          * the gralloc0 0xa00 (render + composer, no texture) and the allocator
+          * gives 16x16 instead of 32x8 SPLIT. */
+         *grallocConsumerUsage &= ~GRALLOC1_CONSUMER_USAGE_GPU_TEXTURE;
+      }
+      panvk_diag_log("usage2: format=%d imageUsage=0x%x swapchainUsage=0x%x consumer in=0x%llx out=0x%llx producer in=0x%llx out=0x%llx kbase=%d",
+                     format, imageUsage, swapchainImageUsage,
+                     (unsigned long long)in_consumer, (unsigned long long)*grallocConsumerUsage,
+                     (unsigned long long)in_producer, (unsigned long long)*grallocProducerUsage,
+                     kbase);
+   } else {
+      panvk_diag_log("usage2: format=%d imageUsage=0x%x result=%d",
+                     format, imageUsage, result);
    }
    return result;
 }
