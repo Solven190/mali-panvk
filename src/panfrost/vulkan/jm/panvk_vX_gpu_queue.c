@@ -581,6 +581,9 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
                             DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE,
                          NULL);
 
+   if (pan_kmod_dev_is_kbase(dev->kmod.dev) && submit->command_buffer_count)
+      kbase_kmod_jm_clean_imports(dev->kmod.dev);
+
    if (pan_kmod_dev_is_kbase(dev->kmod.dev) && !PANVK_DEBUG(TRACE) && !PANVK_DEBUG(DUMP) &&
        !getenv("PANVK_GS_DUMP")) {
       panvk_queue_submit_kbase_chain(queue, submit);

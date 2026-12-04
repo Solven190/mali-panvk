@@ -100,6 +100,9 @@ bool pan_kmod_kbase_wait_seq_timeout(struct pan_kmod_dev *dev, uint64_t seq,
 bool pan_kmod_kbase_submit(struct pan_kmod_dev *dev,
                            const struct pan_kmod_kbase_atom *atoms, unsigned nr_atoms);
 
+/* Clean non-coherent dma-buf imports before a submit. */
+void kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev);
+
 /* Sync objects (see pan_kmod_kbase_sync_provider) whose signal operation has been submitted: they
  * satisfy WAIT_AVAILABLE until the completion signals them. attach_fd gives the ones still
  * submitted a sync file that signals with the GPU work, for sync file exports. */

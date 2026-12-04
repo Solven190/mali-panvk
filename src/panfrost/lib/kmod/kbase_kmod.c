@@ -336,6 +336,11 @@ struct kbase_kmod_dev {
    int dma_heap_uncached_fd;
    bool heap_is_ion;
    uint32_t ion_heap_mask;
+   /* Non-coherent CPU-mapped dma-buf imports, cleaned before each submit. */
+   simple_mtx_t nc_lock;
+   struct list_head nc_bos;
+   /* Whether the import diagnostic has been logged. */
+   bool import_sync_logged;
 };
 
 static void kbase_queue_init(struct kbase_queue *q);
@@ -356,6 +361,11 @@ struct kbase_kmod_bo {
    void *cpu_ptr;
    /* dma-buf fd of a dma-buf BO, owned by the BO. -1 otherwise. */
    int dmabuf_fd;
+   /* Whether the kernel granted COHERENT_SYSTEM for this import. */
+   bool cpu_gpu_coherent;
+   /* On kbase_kmod_dev::nc_bos (nc_link valid). */
+   bool nc_listed;
+   struct list_head nc_link;
 };
 
 struct kbase_kmod_vm {
@@ -526,6 +536,8 @@ kbase_kmod_dev_create(int fd, uint32_t flags, const struct pan_kmod_allocator *a
    memset(kbase_dev, 0, sizeof(*kbase_dev));
    kbase_dev->dma_heap_fd = -1;
    kbase_dev->dma_heap_uncached_fd = -1;
+   list_inithead(&kbase_dev->nc_bos);
+   simple_mtx_init(&kbase_dev->nc_lock, mtx_plain);
 
    /* The handshake, in the order the vendor driver performs it. VERSION_CHECK VALIDATES rather
     * than reports: the payload comes back unchanged, so a mismatched pair is refused by the
@@ -669,6 +681,7 @@ err_free_dev:
       close(kbase_dev->dma_heap_fd);
    if (kbase_dev->dma_heap_uncached_fd >= 0)
       close(kbase_dev->dma_heap_uncached_fd);
+   simple_mtx_destroy(&kbase_dev->nc_lock);
    pan_kmod_free(allocator, kbase_dev);
    return NULL;
 }
@@ -684,6 +697,7 @@ kbase_kmod_dev_destroy(struct pan_kmod_dev *dev)
       close(kbase_dev->dma_heap_fd);
    if (kbase_dev->dma_heap_uncached_fd >= 0)
       close(kbase_dev->dma_heap_uncached_fd);
+   simple_mtx_destroy(&kbase_dev->nc_lock);
    pan_kmod_dev_cleanup(dev);
    pan_kmod_free(dev->allocator, kbase_dev);
 }
@@ -842,8 +856,18 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive
    bo->cpu_ptr = cpu_ptr;
    bo->dmabuf_fd = dmabuf_fd;
    bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+   bo->cpu_gpu_coherent = (req.out.flags & BASE_MEM_COHERENT_SYSTEM) != 0;
    pan_kmod_bo_init(&bo->base, dev, exclusive_vm, pages * 4096, flags,
                     p_atomic_inc_return(&kbase_dev->next_handle));
+   const unsigned bo_arch = PAN_ARCH_MAJOR(kbase_dev->base.props.gpu_id);
+   if (!kbase_dev->csf && bo_arch <= 9 && !bo->cpu_gpu_coherent && bo->cpu_ptr &&
+       !(flags & PAN_KMOD_BO_FLAG_WB_MMAP) &&
+       debug_get_bool_option("PANVK_KBASE_IMPORT_SYNC", bo_arch == 9)) {
+      simple_mtx_lock(&kbase_dev->nc_lock);
+      list_addtail(&bo->nc_link, &kbase_dev->nc_bos);
+      bo->nc_listed = true;
+      simple_mtx_unlock(&kbase_dev->nc_lock);
+   }
    return &bo->base;
 }
 
@@ -888,6 +912,17 @@ kbase_kmod_bo_alloc_dmabuf(struct pan_kmod_dev *dev, uint64_t size, uint32_t fla
       kbase_kmod_import_dmabuf(dev, NULL, alloc_fd, len, flags);
    if (bo && cached)
       kbase_kmod_dmabuf_sync(alloc_fd, true);
+   if (bo && !kbase_dev->import_sync_logged) {
+      struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
+      const char *heap = "system";
+      if (kbase_dev->heap_is_ion)
+         heap = "ion";
+      else if (!cached && kbase_dev->dma_heap_uncached_fd >= 0)
+         heap = "system-uncached";
+      mesa_logi("kbase: dma-buf import: COHERENT_SYSTEM %s, heap %s",
+                kbo->cpu_gpu_coherent ? "granted" : "not granted", heap);
+      kbase_dev->import_sync_logged = true;
+   }
    close(alloc_fd);
    return bo;
 }
@@ -990,6 +1025,13 @@ kbase_kmod_bo_free(struct pan_kmod_bo *bo)
 {
    struct kbase_kmod_bo *kbase_bo = container_of(bo, struct kbase_kmod_bo, base);
 
+   if (kbase_bo->nc_listed) {
+      struct kbase_kmod_dev *kbase_dev = container_of(bo->dev, struct kbase_kmod_dev, base);
+      simple_mtx_lock(&kbase_dev->nc_lock);
+      list_del(&kbase_bo->nc_link);
+      simple_mtx_unlock(&kbase_dev->nc_lock);
+   }
+
    if (kbase_bo->exec) {
       struct kbase_ioctl_mem_free req = {.gpu_addr = kbase_bo->gpu_va};
       if (pan_kmod_ioctl(bo->dev->fd, KBASE_IOCTL_MEM_FREE, &req))
@@ -1074,6 +1116,27 @@ kbase_kmod_bo_map_sync(struct pan_kmod_bo *bo, bool flush)
       return false;
 
    return kbase_kmod_dmabuf_sync(kbase_bo->dmabuf_fd, flush);
+}
+
+/* Clean non-coherent dma-buf imports before a submit. */
+void
+kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev)
+{
+   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
+
+   simple_mtx_lock(&kdev->nc_lock);
+   list_for_each_entry(struct kbase_kmod_bo, bo, &kdev->nc_bos, nc_link) {
+      struct dma_buf_sync sync = {
+         .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
+      };
+      int ret;
+      do {
+         ret = ioctl(bo->dmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+      } while (ret && (errno == EINTR || errno == EAGAIN));
+      if (ret)
+         mesa_logw_once("kbase: DMA_BUF_IOCTL_SYNC failed: %s", strerror(errno));
+   }
+   simple_mtx_unlock(&kdev->nc_lock);
 }
 
 static bool
