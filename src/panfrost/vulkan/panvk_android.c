@@ -427,8 +427,15 @@ panvk_GetSwapchainGrallocUsageANDROID(VkDevice device, VkFormat format,
 {
    VkResult result =
       vk_common_GetSwapchainGrallocUsageANDROID(device, format, imageUsage, grallocUsage);
-   if (result == VK_SUCCESS && panvk_android_is_kbase(device))
+   if (result == VK_SUCCESS && panvk_android_is_kbase(device)) {
       *grallocUsage |= MALI_GRALLOC_USAGE_NO_AFBC | GRALLOC_USAGE_HW_COMPOSER;
+      /* MediaTek's allocator gives a render + texture + composer buffer 32x8 SPLIT
+       * AFBC (usage 0xb00), which the display cannot scan out. Without the
+       * texture bit the usage is 0xa00 and the allocator gives 16x16, which is
+       * displayable. The swapchain image is never sampled (its Vulkan usage
+       * carries no texture bit), so nothing needs HW_TEXTURE here. */
+      *grallocUsage &= ~GRALLOC_USAGE_HW_TEXTURE;
+   }
    return result;
 }
 
@@ -446,6 +453,10 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
    if (result == VK_SUCCESS && panvk_android_is_kbase(device)) {
       *grallocProducerUsage |= MALI_GRALLOC_USAGE_NO_AFBC;
       *grallocConsumerUsage |= GRALLOC_USAGE_HW_COMPOSER;
+      /* As above: drop the texture consumer bit so the gralloc1 usage matches
+       * the gralloc0 0xa00 (render + composer, no texture) and the allocator
+       * gives 16x16 instead of 32x8 SPLIT. */
+      *grallocConsumerUsage &= ~GRALLOC1_CONSUMER_USAGE_GPU_TEXTURE;
    }
    return result;
 }
