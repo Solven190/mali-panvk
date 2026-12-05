@@ -30,6 +30,7 @@
 #include "vk_android.h"
 #include "vk_common_entrypoints.h"
 #include "vk_device_memory.h"
+#include "vk_queue.h"
 #include "vk_util.h"
 
 /* Swapchain diagnostic log. */
