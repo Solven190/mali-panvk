@@ -321,7 +321,8 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
 
          if (!is_anb && batch->frag_jc.first_job &&
              render->z_attachment.iview &&
-             render->fb.layout.rt_count >= 1) {
+             render->fb.layout.rt_count >= 1 &&
+             render->color_attachments.fmts[0] != VK_FORMAT_UNDEFINED) {
             logged = true;
             panvk_diag_log("depth: test=%d write=%d cmp=%d bounds=%d clear=%f load=%d fmt=%d stencil=%d color=%d cfmt=%d extent=%ux%u",
                            ds->depth.test_enable, ds->depth.write_enable,

@@ -76,9 +76,8 @@ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
       if (!list_is_empty(&pool->push_sets)) {
          push_set = list_first_entry(&pool->push_sets, struct panvk_push_set,
                                      base.node);
-         node = &push_set->base.node;
-         if (node->next && node->prev && node->next->prev == node &&
-             node->prev->next == node) {
+         if (push_set->base.magic == PANVK_PUSH_SET_MAGIC) {
+            node = &push_set->base.node;
             list_del(node);
             list_addtail(node, &cmdbuf->push_sets);
          } else {
@@ -99,6 +98,7 @@ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
                                         VK_ERROR_OUT_OF_HOST_MEMORY);
             return NULL;
          }
+         push_set->base.magic = PANVK_PUSH_SET_MAGIC;
          list_addtail(&push_set->base.node, &cmdbuf->push_sets);
       }
    }

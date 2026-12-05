@@ -29,6 +29,9 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_cmd_pool, vk.base, VkCommandPool,
 
 struct panvk_cmd_pool_obj {
    struct list_head node;
+   uint32_t magic;
 };
+
+#define PANVK_PUSH_SET_MAGIC 0x50555348
 
 #endif
