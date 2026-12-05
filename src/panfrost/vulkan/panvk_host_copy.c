@@ -83,6 +83,20 @@ panvk_hostcopy_page_backed(void *addr)
    return ret;
 }
 
+/* Host-copy readback fix */
+static bool
+panvk_hostcopy_row_backed(void *addr, unsigned size_B)
+{
+   uintptr_t start = (uintptr_t) addr;
+   uintptr_t end = start + size_B;
+
+   for (uintptr_t page = start & ~(uintptr_t) 4095; page < end; page += 4096) {
+      if (panvk_hostcopy_page_backed((void *) page) == 0)
+         return false;
+   }
+   return true;
+}
+
 /* Copy either memory->image or image->memory. The direction is controlled by
  * the memory_to_img argument. */
 static void
@@ -220,6 +234,15 @@ panvk_copy_image_to_from_memory(struct image_params img,
                                              (uintptr_t) img.ptr),
                         backed);
                   }
+               }
+
+               /* Host-copy readback fix: zero-fill rows whose source page
+                * has no CPU backing instead of crashing in memcpy. */
+               if (!memory_to_img && interleave == PAN_INTERLEAVE_NONE &&
+                   !panvk_hostcopy_row_backed(img_block_ptr,
+                                              row_size_bl * block_size_B)) {
+                  memset(mem_row_ptr, 0, row_size_bl * block_size_B);
+                  continue;
                }
 
                panvk_interleaved_copy(img_block_ptr, mem_row_ptr,
