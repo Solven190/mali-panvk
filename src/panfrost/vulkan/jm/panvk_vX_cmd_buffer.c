@@ -267,6 +267,32 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
       cmdbuf->state.gfx.render.fb.needs_load = false;
    }
 
+   if (batch->frag_jc.first_job) {
+      for (unsigned i = 0; i < batch->fb.bo_count; i++) {
+         if (batch->fb.bos[i]->flags & PAN_KMOD_BO_FLAG_ANB) {
+            struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, CACHE_FLUSH_JOB);
+            if (job.gpu) {
+               pan_section_pack(job.cpu, CACHE_FLUSH_JOB, PAYLOAD, cfg) {
+                  cfg.clean_shader_core_ls = true;
+                  cfg.invalidate_shader_core_ls = true;
+                  cfg.invalidate_shader_core_other = true;
+                  cfg.job_manager_clean = true;
+                  cfg.job_manager_invalidate = true;
+                  cfg.tiler_clean = true;
+                  cfg.tiler_invalidate = false;
+                  cfg.l2_clean = true;
+                  cfg.l2_invalidate = true;
+               }
+
+               util_dynarray_append(&batch->jobs, job.cpu);
+               pan_jc_add_job(&batch->frag_jc, MALI_JOB_TYPE_CACHE_FLUSH, true, true, 0, 0,
+                              &job, false);
+            }
+            break;
+         }
+      }
+   }
+
    cmdbuf->cur_batch = NULL;
 #if PAN_ARCH < 10
    /* Job indices belong to a batch's chain. */

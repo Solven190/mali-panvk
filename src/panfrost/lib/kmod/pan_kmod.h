@@ -133,6 +133,9 @@ enum pan_kmod_bo_flags {
 
    /* Import with BASE_MEM_COHERENT_SYSTEM. */
    PAN_KMOD_BO_FLAG_IMPORT_COHERENT_SYSTEM = BITFIELD_BIT(8),
+
+   /* Android native buffer image. */
+   PAN_KMOD_BO_FLAG_ANB = BITFIELD_BIT(9),
 };
 
 /* Allowed group priority flags. */

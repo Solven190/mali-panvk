@@ -1032,6 +1032,7 @@ kbase_kmod_bo_free(struct pan_kmod_bo *bo)
       struct kbase_kmod_dev *kbase_dev = container_of(bo->dev, struct kbase_kmod_dev, base);
       simple_mtx_lock(&kbase_dev->nc_lock);
       list_del(&kbase_bo->nc_link);
+      kbase_bo->nc_listed = false;
       simple_mtx_unlock(&kbase_dev->nc_lock);
    }
 
@@ -1229,7 +1230,9 @@ kbase_kmod_bo_import_flags(struct pan_kmod_dev *dev, int fd, uint32_t flags)
       kbase_dev->anb_imported = true;
       kbase_dev->anb_coherent_granted = bo->cpu_gpu_coherent;
    }
-   pan_kmod_bo_init(&bo->base, dev, NULL, pages * 4096, PAN_KMOD_BO_FLAG_IMPORTED,
+   pan_kmod_bo_init(&bo->base, dev, NULL, pages * 4096,
+                    PAN_KMOD_BO_FLAG_IMPORTED |
+                       (coherent ? PAN_KMOD_BO_FLAG_ANB : 0),
                     p_atomic_inc_return(&kbase_dev->next_handle));
 
    struct pan_kmod_bo **slot = util_sparse_array_get(&dev->handle_to_bo.array, bo->base.handle);
