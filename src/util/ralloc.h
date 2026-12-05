@@ -78,26 +78,6 @@ extern "C" {
  */
 #define rzalloc(ctx, type) ((type *) rzalloc_size(ctx, sizeof(type)))
 
-/* Diagnostic hook */
-enum ralloc_diag_op {
-   RALLOC_DIAG_ALLOC,
-   RALLOC_DIAG_ADD,
-   RALLOC_DIAG_UNLINK,
-   RALLOC_DIAG_FREE,
-};
-
-/* Diagnostic hook. op selects the event; ptr is the object involved;
- * child is the child added (ADD), the parent of the block unlinked
- * (UNLINK), or the first child of the object freed (FREE); size is the
- * requested size (ALLOC); caller is the return address of the caller.
- */
-typedef void (*ralloc_diag_hook_t)(enum ralloc_diag_op op, void *ptr,
-                                   void *child, size_t size,
-                                   const void *caller);
-
-extern ralloc_diag_hook_t ralloc_diag_hook;
-void ralloc_diag_set_hook(ralloc_diag_hook_t hook);
-
 /**
  * Allocate a new ralloc context.
  *

@@ -21,7 +21,6 @@
 #include "kmod/kbase_kmod.h"
 #include "util/u_sync_provider.h"
 
-#include "panvk_android.h"
 #include "panvk_buffer.h"
 #include "panvk_cmd_alloc.h"
 #include "panvk_cmd_buffer.h"
@@ -635,9 +634,6 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
                            pCreateInfo, pAllocator);
    if (result != VK_SUCCESS)
       goto err_free_dev;
-
-   /* Diagnostic */
-   panvk_ralloc_diag_init();
 
    /* Must be done after vk_device_init() because this function memset(0) the
     * whole struct.
