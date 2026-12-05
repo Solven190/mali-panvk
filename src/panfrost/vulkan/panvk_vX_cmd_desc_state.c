@@ -69,24 +69,38 @@ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
    if (likely(desc_state->push_sets[set_idx])) {
       push_set = container_of(desc_state->push_sets[set_idx],
                               struct panvk_push_set, set);
-   } else if (!list_is_empty(&pool->push_sets) &&
-              list_first_entry(&pool->push_sets, struct panvk_push_set,
-                               base.node)->base.node.next &&
-              list_first_entry(&pool->push_sets, struct panvk_push_set,
-                               base.node)->base.node.prev == &pool->push_sets) {
-      push_set =
-         list_first_entry(&pool->push_sets, struct panvk_push_set, base.node);
-      list_del(&push_set->base.node);
-      list_addtail(&push_set->base.node, &cmdbuf->push_sets);
-      memset(push_set->descs, 0, sizeof(push_set->descs));
    } else {
-      push_set = vk_zalloc(&pool->vk.alloc, sizeof(*push_set), 8,
-                           VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-      if (unlikely(!push_set)) {
-         vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
-         return NULL;
+      struct list_head *node;
+
+      simple_mtx_lock(&pool->push_sets_lock);
+      if (!list_is_empty(&pool->push_sets)) {
+         push_set = list_first_entry(&pool->push_sets, struct panvk_push_set,
+                                     base.node);
+         node = &push_set->base.node;
+         if (node->next && node->prev && node->next->prev == node &&
+             node->prev->next == node) {
+            list_del(node);
+            list_addtail(node, &cmdbuf->push_sets);
+         } else {
+            push_set = NULL;
+         }
+      } else {
+         push_set = NULL;
       }
-      list_addtail(&push_set->base.node, &cmdbuf->push_sets);
+      simple_mtx_unlock(&pool->push_sets_lock);
+
+      if (push_set) {
+         memset(push_set->descs, 0, sizeof(push_set->descs));
+      } else {
+         push_set = vk_zalloc(&pool->vk.alloc, sizeof(*push_set), 8,
+                              VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+         if (unlikely(!push_set)) {
+            vk_command_buffer_set_error(&cmdbuf->vk,
+                                        VK_ERROR_OUT_OF_HOST_MEMORY);
+            return NULL;
+         }
+         list_addtail(&push_set->base.node, &cmdbuf->push_sets);
+      }
    }
 
    if (desc_state->push_sets[set_idx] == NULL) {

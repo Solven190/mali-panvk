@@ -45,6 +45,7 @@ panvk_CreateCommandPool(VkDevice _device,
    panvk_bo_pool_init(&pool->tls_bo_pool);
    panvk_bo_pool_init(&pool->tls_big_bo_pool);
    list_inithead(&pool->push_sets);
+   simple_mtx_init(&pool->push_sets_lock, mtx_plain);
    *pCmdPool = panvk_cmd_pool_to_handle(pool);
    return VK_SUCCESS;
 }
@@ -68,11 +69,13 @@ panvk_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
    panvk_bo_pool_cleanup(&pool->tls_bo_pool);
    panvk_bo_pool_cleanup(&pool->tls_big_bo_pool);
 
+   simple_mtx_lock(&pool->push_sets_lock);
    list_for_each_entry_safe(struct panvk_cmd_pool_obj, obj, &pool->push_sets,
                             node) {
       list_del(&obj->node);
       vk_free(&pool->vk.alloc, obj);
    }
+   simple_mtx_unlock(&pool->push_sets_lock);
 
    vk_free2(&device->vk.alloc, pAllocator, pool);
 }

@@ -930,8 +930,10 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
    panvk_pool_reset(&cmdbuf->cs_pool);
    panvk_pool_reset(&cmdbuf->desc_pool);
    panvk_pool_reset(&cmdbuf->tls_pool);
+   simple_mtx_lock(&pool->push_sets_lock);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
    list_inithead(&cmdbuf->push_sets);
+   simple_mtx_unlock(&pool->push_sets_lock);
 
    for (uint32_t i = 0; i < ARRAY_SIZE(cmdbuf->utrace.uts); i++) {
       struct u_trace *ut = &cmdbuf->utrace.uts[i];
@@ -964,7 +966,10 @@ panvk_destroy_cmdbuf(struct vk_command_buffer *vk_cmdbuf)
    panvk_pool_cleanup(&cmdbuf->cs_pool);
    panvk_pool_cleanup(&cmdbuf->desc_pool);
    panvk_pool_cleanup(&cmdbuf->tls_pool);
+   simple_mtx_lock(&pool->push_sets_lock);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
+   list_inithead(&cmdbuf->push_sets);
+   simple_mtx_unlock(&pool->push_sets_lock);
    vk_command_buffer_finish(&cmdbuf->vk);
    vk_free(&dev->vk.alloc, cmdbuf);
 }

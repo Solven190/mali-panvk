@@ -197,15 +197,20 @@ VK_DEFINE_HANDLE_CASTS(panvk_cmd_buffer, vk.base, VkCommandBuffer,
    do {                                                                        \
       struct panvk_cmd_pool *__pool =                                          \
          container_of(cmdbuf->vk.pool, struct panvk_cmd_pool, vk);             \
+      simple_mtx_lock(&__pool->push_sets_lock);                                \
       list_splicetail(&(cmdbuf)->list_name, &__pool->list_name);               \
+      list_inithead(&(cmdbuf)->list_name);                                     \
+      simple_mtx_unlock(&__pool->push_sets_lock);                              \
    } while (0)
 
 #define panvk_cmd_buffer_obj_list_reset(cmdbuf, list_name)                     \
    do {                                                                        \
       struct panvk_cmd_pool *__pool =                                          \
          container_of(cmdbuf->vk.pool, struct panvk_cmd_pool, vk);             \
+      simple_mtx_lock(&__pool->push_sets_lock);                                \
       list_splicetail(&(cmdbuf)->list_name, &__pool->list_name);               \
       list_inithead(&(cmdbuf)->list_name);                                     \
+      simple_mtx_unlock(&__pool->push_sets_lock);                              \
    } while (0)
 
 static inline struct panvk_descriptor_state *
