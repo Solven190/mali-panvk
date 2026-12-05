@@ -3,6 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "panvk_android.h"
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
@@ -52,6 +57,30 @@ panvk_interleaved_copy(void *dst, void *src, unsigned size_bl,
          pan_access_image_pixel(dst + i * 4, src + i, 4, interleave, is_store);
       break;
    }
+}
+
+/* Host-copy readback diagnostic */
+static int
+panvk_hostcopy_page_backed(void *addr)
+{
+   unsigned char vec = 0;
+   uintptr_t page = (uintptr_t) addr & ~(uintptr_t) 4095;
+
+   if (mincore((void *) page, 4096, &vec) == 0)
+      return (vec & 1) ? 1 : 0;
+
+   /* mincore failed: fall back to /proc/self/pagemap bit 63 (present). */
+   int fd = open("/proc/self/pagemap", O_RDONLY);
+   if (fd < 0)
+      return -1;
+
+   uint64_t entry = 0;
+   off_t off = (off_t) (page / 4096) * 8;
+   int ret = -1;
+   if (pread(fd, &entry, sizeof(entry), off) == (ssize_t) sizeof(entry))
+      ret = ((entry >> 63) & 1) ? 1 : 0;
+   close(fd);
+   return ret;
 }
 
 /* Copy either memory->image or image->memory. The direction is controlled by
@@ -121,6 +150,15 @@ panvk_copy_image_to_from_memory(struct image_params img,
 
    void *img_base_ptr = img.ptr + plane->mem_offset + slice_layout->offset_B;
 
+   /* Host-copy readback diagnostic */
+   static bool hostcopy_diag_active_logged = false;
+   static bool hostcopy_noprobe_logged = false;
+   bool hostcopy_logged = false;
+   if (!memory_to_img && !hostcopy_diag_active_logged) {
+      hostcopy_diag_active_logged = true;
+      panvk_diag_log("hostcopy: diag active");
+   }
+
    for (unsigned layer = 0; layer < layer_count; layer++) {
       unsigned img_layer = layer + img.subres.baseArrayLayer;
       void *img_layer_ptr = img_base_ptr +
@@ -156,6 +194,33 @@ panvk_copy_image_to_from_memory(struct image_params img,
 
                unsigned img_x_bl = img.offset.x / block_width_px;
                void *img_block_ptr = img_row_ptr + img_x_bl * block_size_B;
+
+               /* Host-copy readback diagnostic */
+               if (!memory_to_img && !hostcopy_logged) {
+                  int backed = panvk_hostcopy_page_backed(img_block_ptr);
+                  if (backed == 0 ||
+                      (backed < 0 && !hostcopy_noprobe_logged)) {
+                     hostcopy_logged = true;
+                     if (backed < 0)
+                        hostcopy_noprobe_logged = true;
+                     panvk_diag_log(
+                        "hostcopy: extent=%ux%ux%u fmt=%d linear=%d aspect=0x%x mip=%u layer=%u+%u memoff=%llu sliceoff=%llu slicesz=%llu rowstride=%u rowsz=%u bo=%p bosz=%llu src=%p srcoff=%llu probe=%d",
+                        extent.width, extent.height, extent.depth,
+                        (int) vkfmt, 1, img.subres.aspectMask,
+                        img.subres.mipLevel, img.subres.baseArrayLayer,
+                        layer_count,
+                        (unsigned long long) plane->mem_offset,
+                        (unsigned long long) slice_layout->offset_B,
+                        (unsigned long long) slice_layout->size_B,
+                        slice_layout->tiled_or_linear.row_stride_B,
+                        row_size_bl * block_size_B, img.ptr,
+                        (unsigned long long) pan_kmod_bo_size(img.bo),
+                        img_block_ptr,
+                        (unsigned long long) ((uintptr_t) img_block_ptr -
+                                             (uintptr_t) img.ptr),
+                        backed);
+                  }
+               }
 
                panvk_interleaved_copy(img_block_ptr, mem_row_ptr,
                                       row_size_bl, block_size_B, interleave,
