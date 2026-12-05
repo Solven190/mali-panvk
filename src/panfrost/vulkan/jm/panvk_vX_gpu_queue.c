@@ -12,7 +12,7 @@
 #include "genxml/gen_macros.h"
 
 #include "decode.h"
-
+#include "panvk_android.h"
 #include "panvk_cmd_buffer.h"
 #include "panvk_device.h"
 #include "panvk_entrypoints.h"
@@ -283,6 +283,20 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
    }
 
    pan_kmod_kbase_sync_attach_fd(signals, nr_signals, fence);
+
+   /* Diagnostic */
+   if (nr_signals > 0) {
+      char sigs[128];
+      sigs[0] = '\0';
+      unsigned n = 0;
+      for (uint32_t i = 0; i < nr_signals && i < 4; i++)
+         n += snprintf(sigs + n, sizeof(sigs) - n, "%u,", signals[i]);
+      if (nr_signals > 4)
+         snprintf(sigs + n, sizeof(sigs) - n, "...");
+      panvk_diag_log("submit: signals=%u syncobjs=[%s] fence=%d seq=%llu",
+                     nr_signals, sigs, fence, (unsigned long long)seq);
+   }
+
    if (fence >= 0)
       close(fence);
 

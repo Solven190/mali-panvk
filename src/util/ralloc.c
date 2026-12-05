@@ -86,6 +86,15 @@ get_header(const void *ptr)
 
 #define PTR_FROM_HEADER(info) (((char *) info) + sizeof(ralloc_header))
 
+/* Diagnostic hook */
+ralloc_diag_hook_t ralloc_diag_hook = NULL;
+
+void
+ralloc_diag_set_hook(ralloc_diag_hook_t hook)
+{
+   ralloc_diag_hook = hook;
+}
+
 static void
 add_child(ralloc_header *parent, ralloc_header *info)
 {
@@ -96,6 +105,12 @@ add_child(ralloc_header *parent, ralloc_header *info)
 
       if (info->next != NULL)
          info->next->prev = info;
+
+      /* Diagnostic */
+      if (ralloc_diag_hook != NULL)
+         ralloc_diag_hook(RALLOC_DIAG_ADD, PTR_FROM_HEADER(parent),
+                          PTR_FROM_HEADER(info), 0,
+                          __builtin_return_address(0));
    }
 }
 
@@ -143,7 +158,16 @@ ralloc_size(const void *ctx, size_t size)
    info->size = size;
 #endif
 
-   return PTR_FROM_HEADER(info);
+   {
+      void *ptr = PTR_FROM_HEADER(info);
+
+      /* Diagnostic */
+      if (ralloc_diag_hook != NULL)
+         ralloc_diag_hook(RALLOC_DIAG_ALLOC, ptr, NULL, size,
+                          __builtin_return_address(0));
+
+      return ptr;
+   }
 }
 
 void *
@@ -261,6 +285,16 @@ ralloc_free(void *ptr)
 
    info = get_header(ptr);
    unlink_block(info);
+
+   /* Diagnostic */
+   if (ralloc_diag_hook != NULL) {
+      void *first_child =
+         info->child != NULL ? PTR_FROM_HEADER(info->child) : NULL;
+
+      ralloc_diag_hook(RALLOC_DIAG_FREE, ptr, first_child, 0,
+                       __builtin_return_address(0));
+   }
+
    unsafe_free(info);
 }
 
@@ -292,6 +326,15 @@ ralloc_total_size(const void *ptr)
 static void
 unlink_block(ralloc_header *info)
 {
+   /* Diagnostic */
+   if (ralloc_diag_hook != NULL) {
+      void *parent_ptr =
+         info->parent != NULL ? PTR_FROM_HEADER(info->parent) : NULL;
+
+      ralloc_diag_hook(RALLOC_DIAG_UNLINK, PTR_FROM_HEADER(info), parent_ptr,
+                       0, __builtin_return_address(0));
+   }
+
    /* Unlink from parent & siblings */
    if (info->parent != NULL) {
       if (info->parent->child == info)

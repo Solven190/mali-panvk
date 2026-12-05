@@ -10,14 +10,19 @@
 #include "panvk_entrypoints.h"
 #include "panvk_physical_device.h"
 
+#include "drm-uapi/drm_fourcc.h"
 #include "kmod/kbase_kmod.h"
 
 #include <errno.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "util/log.h"
+#include "util/ralloc.h"
+#include "vk_format.h"
 #include "vndk/hardware_buffer.h"
 #include "vulkan/vk_android_native_buffer.h"
 
@@ -66,6 +71,220 @@ panvk_diag_log(const char *fmt, ...)
    }
    fprintf(f, "%s\n", buf);
    fclose(f);
+}
+
+/* Diagnostic: ralloc corruption */
+#define PANVK_DIAG_MAX_WATCHED 128
+#define PANVK_DIAG_MAX_MAPS    256
+
+struct panvk_diag_watched {
+   void *root;
+   void *last_add_child;
+   const void *last_add_caller;
+   void *last_unlink_block;
+   const void *last_unlink_caller;
+   unsigned add_count;
+   unsigned unlink_count;
+};
+
+struct panvk_diag_map {
+   uintptr_t start;
+   uintptr_t end;
+   bool heap_like;
+};
+
+static struct panvk_diag_watched diag_watched[PANVK_DIAG_MAX_WATCHED];
+static unsigned diag_watched_count = 0;
+static struct panvk_diag_map diag_maps[PANVK_DIAG_MAX_MAPS];
+static unsigned diag_map_count = 0;
+static bool diag_maps_loaded = false;
+static bool diag_maps_failed = false;
+static simple_mtx_t diag_ralloc_lock = SIMPLE_MTX_INITIALIZER;
+static unsigned diag_clean_roots = 0;
+
+static void
+panvk_diag_load_maps(void)
+{
+   FILE *f = fopen("/proc/self/maps", "r");
+   if (!f) {
+      diag_maps_failed = true;
+      return;
+   }
+
+   char line[512];
+   diag_map_count = 0;
+   while (fgets(line, sizeof(line), f) &&
+          diag_map_count < PANVK_DIAG_MAX_MAPS) {
+      unsigned long start, end;
+      int path_off = 0;
+      if (sscanf(line, "%lx-%lx %*s %*s %*s %*s %n", &start, &end,
+                 &path_off) < 2)
+         continue;
+
+      const char *path = line + path_off;
+      while (*path == ' ' || *path == '\t')
+         path++;
+
+      bool heap_like = false;
+      if (*path == '\0' || *path == '\n')
+         heap_like = true;
+      else if (strncmp(path, "[heap]", 6) == 0)
+         heap_like = true;
+
+      diag_maps[diag_map_count].start = (uintptr_t)start;
+      diag_maps[diag_map_count].end = (uintptr_t)end;
+      diag_maps[diag_map_count].heap_like = heap_like;
+      diag_map_count++;
+   }
+   fclose(f);
+   diag_maps_loaded = true;
+}
+
+static bool
+panvk_diag_ptr_is_heap_locked(const void *p)
+{
+   uintptr_t addr = (uintptr_t)p;
+   bool found = false;
+   bool heap_like = false;
+
+   if (!diag_maps_loaded && !diag_maps_failed)
+      panvk_diag_load_maps();
+
+   for (unsigned i = 0; i < diag_map_count; i++) {
+      if (addr >= diag_maps[i].start && addr < diag_maps[i].end) {
+         found = true;
+         heap_like = diag_maps[i].heap_like;
+         break;
+      }
+   }
+
+   if (!found && diag_maps_loaded) {
+      panvk_diag_load_maps();
+      for (unsigned i = 0; i < diag_map_count; i++) {
+         if (addr >= diag_maps[i].start && addr < diag_maps[i].end) {
+            found = true;
+            heap_like = diag_maps[i].heap_like;
+            break;
+         }
+      }
+   }
+
+   if (diag_maps_failed)
+      return true;
+
+   return found && heap_like;
+}
+
+static void
+panvk_ralloc_diag(enum ralloc_diag_op op, void *ptr, void *child,
+                  size_t size, const void *caller)
+{
+   if (op == RALLOC_DIAG_ALLOC) {
+      if (size != 808)
+         return;
+
+      simple_mtx_lock(&diag_ralloc_lock);
+      bool present = false;
+      for (unsigned i = 0; i < diag_watched_count; i++) {
+         if (diag_watched[i].root == ptr) {
+            present = true;
+            break;
+         }
+      }
+      if (!present && diag_watched_count < PANVK_DIAG_MAX_WATCHED) {
+         struct panvk_diag_watched *w =
+            &diag_watched[diag_watched_count++];
+         memset(w, 0, sizeof(*w));
+         w->root = ptr;
+         w->last_add_caller = caller;
+      }
+      simple_mtx_unlock(&diag_ralloc_lock);
+      return;
+   }
+
+   if (op == RALLOC_DIAG_ADD) {
+      bool corrupt = false;
+      simple_mtx_lock(&diag_ralloc_lock);
+      for (unsigned i = 0; i < diag_watched_count; i++) {
+         if (diag_watched[i].root == ptr) {
+            diag_watched[i].add_count++;
+            diag_watched[i].last_add_child = child;
+            diag_watched[i].last_add_caller = caller;
+            if (child != NULL && !panvk_diag_ptr_is_heap_locked(child))
+               corrupt = true;
+            break;
+         }
+      }
+      simple_mtx_unlock(&diag_ralloc_lock);
+
+      if (corrupt)
+         panvk_diag_log("ralloc: assert fired add root=%p child=%p caller=%p",
+                        ptr, child, caller);
+      return;
+   }
+
+   if (op == RALLOC_DIAG_UNLINK) {
+      simple_mtx_lock(&diag_ralloc_lock);
+      for (unsigned i = 0; i < diag_watched_count; i++) {
+         if (diag_watched[i].root == child) {
+            diag_watched[i].unlink_count++;
+            diag_watched[i].last_unlink_block = ptr;
+            diag_watched[i].last_unlink_caller = caller;
+            break;
+         }
+      }
+      simple_mtx_unlock(&diag_ralloc_lock);
+      return;
+   }
+
+   if (op == RALLOC_DIAG_FREE) {
+      struct panvk_diag_watched w;
+      bool watched = false;
+      bool corrupt = false;
+      unsigned clean = 0;
+
+      simple_mtx_lock(&diag_ralloc_lock);
+      for (unsigned i = 0; i < diag_watched_count; i++) {
+         if (diag_watched[i].root == ptr) {
+            w = diag_watched[i];
+            diag_watched[i] = diag_watched[--diag_watched_count];
+            watched = true;
+            break;
+         }
+      }
+      if (watched && child != NULL)
+         corrupt = !panvk_diag_ptr_is_heap_locked(child);
+      if (watched && !corrupt)
+         clean = ++diag_clean_roots;
+      simple_mtx_unlock(&diag_ralloc_lock);
+
+      if (!watched)
+         return;
+
+      if (corrupt) {
+         panvk_diag_log("ralloc: assert fired free root=%p child=%p caller=%p last_add=%p last_add_caller=%p last_unlink=%p last_unlink_caller=%p adds=%u unlinks=%u",
+                        ptr, child, caller, w.last_add_child,
+                        w.last_add_caller, w.last_unlink_block,
+                        w.last_unlink_caller, w.add_count, w.unlink_count);
+      } else if (clean == 1 || clean % 50 == 0) {
+         panvk_diag_log("ralloc: assert not fired (%u clean roots freed)",
+                        clean);
+      }
+      return;
+   }
+}
+
+void
+panvk_ralloc_diag_init(void)
+{
+   static bool done = false;
+
+   if (done)
+      return;
+
+   done = true;
+   ralloc_diag_set_hook(panvk_ralloc_diag);
+   panvk_diag_log("ralloc: diag on (watching 808-byte roots)");
 }
 
 /* Log the ANB import's COHERENT_SYSTEM grant once, to the diagnostic file. */
@@ -572,10 +791,19 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
  * could draw into a buffer still on screen. Every kbase submission already blocks until the GPU
  * is done, so waiting for the fd here, on the CPU, is the whole of the ordering.
  */
+/* Diagnostic: last acquired ANB image */
+static VkImage diag_last_anb = VK_NULL_HANDLE;
+
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
                           VkSemaphore semaphore, VkFence fence)
 {
+   /* Diagnostic */
+   diag_last_anb = image;
+   panvk_diag_log("acquire: img=%p fd=%d sem=%p fence=%p",
+                  (void *)image, nativeFenceFd, (void *)semaphore,
+                  (void *)fence);
+
    if (nativeFenceFd >= 0 && panvk_android_is_kbase(device)) {
       struct pollfd pfd = {.fd = nativeFenceFd, .events = POLLIN};
       int ret;
@@ -584,9 +812,157 @@ panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
       } while (ret < 0 && (errno == EINTR || errno == EAGAIN));
       if (ret <= 0)
          mesa_logw("panvk: the acquire fence did not signal (poll %d), drawing anyway", ret);
+
+      /* Diagnostic */
+      panvk_diag_log("acquire: img=%p poll=%d", (void *)image, ret);
+
       close(nativeFenceFd);
       nativeFenceFd = -1;
    }
 
    return vk_common_AcquireImageANDROID(device, image, nativeFenceFd, semaphore, fence);
+}
+
+/* Diagnostic: last acquired ANB image */
+VkImage
+panvk_diag_last_anb_image(void)
+{
+   return diag_last_anb;
+}
+
+/* Diagnostic: stats over a tightly packed host copy */
+void
+panvk_diag_image_stats(const void *data, unsigned width, unsigned height,
+                       unsigned bpp, double *mean, unsigned *min,
+                       unsigned *max, unsigned *nonzero)
+{
+   const uint8_t *bytes = (const uint8_t *)data;
+   unsigned count = width * height;
+   uint64_t sum = 0;
+   unsigned lo = ~0u, hi = 0, nz = 0;
+
+   for (unsigned i = 0; i < count; i++) {
+      unsigned v = 0;
+      for (unsigned b = 0; b < bpp; b++)
+         v += bytes[i * bpp + b];
+      sum += v;
+      if (v < lo)
+         lo = v;
+      if (v > hi)
+         hi = v;
+      if (v != 0)
+         nz++;
+   }
+
+   *mean = count ? (double)sum / count : 0.0;
+   *min = count ? lo : 0;
+   *max = hi;
+   *nonzero = nz;
+}
+
+static bool
+panvk_diag_sample_anb(VkDevice device, VkImage image, double *mean,
+                      unsigned *nonzero)
+{
+   VK_FROM_HANDLE(panvk_image, img, image);
+
+   if (img->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR &&
+       img->vk.drm_format_mod != DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED)
+      return false;
+
+   uint32_t w = img->vk.extent.width;
+   uint32_t h = img->vk.extent.height;
+   if (w < 64 || h < 64)
+      return false;
+
+   unsigned bpp = vk_format_get_blocksize(img->vk.format);
+   if (bpp == 0)
+      return false;
+
+   void *host = malloc(64u * 64u * bpp);
+   if (!host)
+      return false;
+
+   const VkImageToMemoryCopy region = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
+      .pHostPointer = host,
+      .memoryRowLength = 0,
+      .memoryImageHeight = 0,
+      .imageSubresource = {
+         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+         .mipLevel = 0,
+         .baseArrayLayer = 0,
+         .layerCount = 1,
+      },
+      .imageOffset = {(int32_t)(w / 2 - 32), (int32_t)(h / 2 - 32), 0},
+      .imageExtent = {64, 64, 1},
+   };
+   const VkCopyImageToMemoryInfo info = {
+      .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
+      .srcImage = image,
+      .regionCount = 1,
+      .pRegions = &region,
+   };
+
+   VkResult result = panvk_CopyImageToMemory(device, &info);
+   if (result != VK_SUCCESS) {
+      free(host);
+      return false;
+   }
+
+   unsigned min, max;
+   panvk_diag_image_stats(host, 64, 64, bpp, mean, &min, &max, nonzero);
+   free(host);
+   return true;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+panvk_QueueSignalReleaseImageANDROID(VkQueue _queue,
+                                     uint32_t waitSemaphoreCount,
+                                     const VkSemaphore *pWaitSemaphores,
+                                     VkImage image, int *pNativeFenceFd)
+{
+   VK_FROM_HANDLE(vk_queue, queue, _queue);
+   struct vk_device *device = queue->base.device;
+   VkResult result;
+
+   result = vk_common_QueueSignalReleaseImageANDROID(
+      _queue, waitSemaphoreCount, pWaitSemaphores, image, pNativeFenceFd);
+
+   /* Diagnostic */
+   static unsigned present_count = 0;
+   present_count++;
+
+   char sems[128];
+   sems[0] = '\0';
+   unsigned n = 0;
+   for (uint32_t i = 0; i < waitSemaphoreCount && i < 4; i++) {
+      n += snprintf(sems + n, sizeof(sems) - n, "%p,",
+                    (void *)pWaitSemaphores[i]);
+   }
+   if (waitSemaphoreCount > 4)
+      snprintf(sems + n, sizeof(sems) - n, "...");
+
+   if (result != VK_SUCCESS) {
+      panvk_diag_log("present: img=%p waits=%u sems=[%s] result=%d",
+                     (void *)image, waitSemaphoreCount, sems, result);
+      return result;
+   }
+
+   if (present_count % 30 == 0 || *pNativeFenceFd < 0) {
+      double anb_mean = 0.0;
+      unsigned anb_nonzero = 0;
+      bool anb_ok = panvk_diag_sample_anb(vk_device_to_handle(device), image,
+                                          &anb_mean, &anb_nonzero);
+      panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d anb=%s mean=%.1f nonzero=%u",
+                     (void *)image, waitSemaphoreCount, sems,
+                     *pNativeFenceFd, anb_ok ? "ok" : "skip", anb_mean,
+                     anb_nonzero);
+   } else {
+      panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d",
+                     (void *)image, waitSemaphoreCount, sems,
+                     *pNativeFenceFd);
+   }
+
+   return result;
 }

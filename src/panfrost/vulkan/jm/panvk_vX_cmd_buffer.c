@@ -9,6 +9,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <stdio.h>
+#include <stdlib.h>
+
 #include "genxml/gen_macros.h"
 
 #include "panvk_android.h"
@@ -28,6 +31,7 @@
 #include "panvk_priv_bo.h"
 
 #include "kmod/kbase_kmod.h"
+#include "drm-uapi/drm_fourcc.h"
 #include "pan_desc.h"
 #include "pan_encoder.h"
 #include "pan_props.h"
@@ -97,6 +101,97 @@ panvk_per_arch(cmd_flush_pending_tilers)(struct panvk_cmd_buffer *cmdbuf, unsign
    cmdbuf->state.pending_tiler_count = keep;
 }
 #endif
+
+/* Diagnostic: sample one image (4 64x64 rectangles) */
+static void
+panvk_diag_sample_image(VkDevice device, VkImage image,
+                        VkImageAspectFlags aspect, VkFormat fmt,
+                        const char *name, unsigned batch)
+{
+   VK_FROM_HANDLE(panvk_image, img, image);
+
+   if (img->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR &&
+       img->vk.drm_format_mod != DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED) {
+      panvk_diag_log("content: batch=%u %s fmt=%d skip (afbc)", batch, name,
+                     fmt);
+      return;
+   }
+
+   uint32_t w = img->vk.extent.width;
+   uint32_t h = img->vk.extent.height;
+   if (w < 64 || h < 64) {
+      panvk_diag_log("content: batch=%u %s fmt=%d skip (small %ux%u)", batch,
+                     name, fmt, w, h);
+      return;
+   }
+
+   unsigned bpp =
+      vk_format_get_blocksize(vk_format_get_aspect_format(fmt, aspect));
+   if (bpp == 0) {
+      panvk_diag_log("content: batch=%u %s fmt=%d skip (bpp 0)", batch, name,
+                     fmt);
+      return;
+   }
+
+   void *host = malloc(4u * 64u * 64u * bpp);
+   if (!host)
+      return;
+
+   const VkOffset3D offsets[4] = {
+      {(int32_t)(w / 2 - 32), (int32_t)(h / 2 - 32), 0},
+      {0, 0, 0},
+      {(int32_t)(w - 64), 0, 0},
+      {0, (int32_t)(h - 64), 0},
+   };
+
+   VkImageToMemoryCopy regions[4];
+   for (unsigned i = 0; i < 4; i++) {
+      regions[i] = (VkImageToMemoryCopy){
+         .sType = VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
+         .pHostPointer = (uint8_t *)host + (size_t)i * 64u * 64u * bpp,
+         .memoryRowLength = 0,
+         .memoryImageHeight = 0,
+         .imageSubresource = {
+            .aspectMask = aspect,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+         },
+         .imageOffset = offsets[i],
+         .imageExtent = {64, 64, 1},
+      };
+   }
+
+   const VkCopyImageToMemoryInfo info = {
+      .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
+      .srcImage = image,
+      .regionCount = 4,
+      .pRegions = regions,
+   };
+
+   VkResult result = panvk_CopyImageToMemory(device, &info);
+   if (result != VK_SUCCESS) {
+      panvk_diag_log("content: batch=%u %s fmt=%d copy failed %d", batch, name,
+                     fmt, result);
+      free(host);
+      return;
+   }
+
+   const char *labels[4] = {"c", "tl", "tr", "bl"};
+   char stats[4][96];
+   for (unsigned i = 0; i < 4; i++) {
+      double mean;
+      unsigned min, max, nonzero;
+      panvk_diag_image_stats((uint8_t *)host + (size_t)i * 64u * 64u * bpp,
+                             64, 64, bpp, &mean, &min, &max, &nonzero);
+      snprintf(stats[i], sizeof(stats[i]), "%s mean=%.1f min=%u max=%u nz=%u",
+               labels[i], mean, min, max, nonzero);
+   }
+
+   panvk_diag_log("content: batch=%u %s fmt=%d %s | %s | %s | %s", batch, name,
+                  fmt, stats[0], stats[1], stats[2], stats[3]);
+   free(host);
+}
 
 void
 panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
@@ -334,6 +429,82 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
                            render->color_attachments.fmts[0],
                            render->fb.layout.width_px,
                            render->fb.layout.height_px);
+         }
+      }
+   }
+
+   {
+      /* Diagnostic: content sample */
+      const struct panvk_rendering_state *render =
+         &cmdbuf->state.gfx.render;
+
+      bool is_anb = false;
+      for (unsigned i = 0; i < batch->fb.bo_count; i++) {
+         if (batch->fb.bos[i]->flags & PAN_KMOD_BO_FLAG_ANB) {
+            is_anb = true;
+            break;
+         }
+      }
+
+      static unsigned scene_batch_count = 0;
+      static bool armed_logged = false;
+
+      if (!is_anb && batch->frag_jc.first_job &&
+          render->z_attachment.iview &&
+          render->fb.layout.rt_count >= 1 &&
+          render->color_attachments.fmts[0] != VK_FORMAT_UNDEFINED) {
+         scene_batch_count++;
+
+         if (!armed_logged) {
+            armed_logged = true;
+            panvk_diag_log("content: armed (sample at batch 10 and 100)");
+         }
+
+         if (scene_batch_count % 100 == 0)
+            panvk_diag_log("content: batch %u (sample at 10 and 100)",
+                           scene_batch_count);
+
+         if (scene_batch_count == 10 || scene_batch_count == 100) {
+            struct panvk_device *dev =
+               to_panvk_device(cmdbuf->vk.base.device);
+            VkDevice device = vk_device_to_handle(&dev->vk);
+
+            if (cmdbuf->kbase_seq)
+               pan_kmod_kbase_wait_seq(dev->kmod.dev, cmdbuf->kbase_seq);
+
+            panvk_diag_log("content: fired batch=%u", scene_batch_count);
+
+            for (unsigned i = 0; i < render->fb.layout.rt_count; i++) {
+               struct panvk_image_view *iview =
+                  render->color_attachments.iviews[i];
+               if (!iview)
+                  continue;
+               VkImage image = panvk_image_to_handle(
+                  container_of(iview->vk.image, struct panvk_image, vk));
+               panvk_diag_sample_image(device, image,
+                                       VK_IMAGE_ASPECT_COLOR_BIT,
+                                       render->color_attachments.fmts[i],
+                                       "color", scene_batch_count);
+            }
+
+            if (render->z_attachment.iview) {
+               VkImage image = panvk_image_to_handle(container_of(
+                  render->z_attachment.iview->vk.image, struct panvk_image,
+                  vk));
+               panvk_diag_sample_image(device, image,
+                                       VK_IMAGE_ASPECT_DEPTH_BIT,
+                                       render->z_attachment.fmt, "depth",
+                                       scene_batch_count);
+            }
+
+            VkImage anb = panvk_diag_last_anb_image();
+            if (anb != VK_NULL_HANDLE) {
+               VK_FROM_HANDLE(panvk_image, anb_img, anb);
+               panvk_diag_sample_image(device, anb,
+                                       VK_IMAGE_ASPECT_COLOR_BIT,
+                                       anb_img->vk.format, "anb",
+                                       scene_batch_count);
+            }
          }
       }
    }

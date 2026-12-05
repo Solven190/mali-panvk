@@ -39,6 +39,14 @@ VkResult panvk_android_allocate_ahb_memory(
 
 void panvk_diag_log(const char *fmt, ...);
 
+void panvk_ralloc_diag_init(void);
+
+void panvk_diag_image_stats(const void *data, unsigned width, unsigned height,
+                            unsigned bpp, double *mean, unsigned *min,
+                            unsigned *max, unsigned *nonzero);
+
+VkImage panvk_diag_last_anb_image(void);
+
 #else /* VK_USE_PLATFORM_ANDROID_KHR */
 
 static inline bool
