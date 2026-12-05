@@ -68,6 +68,20 @@ panvk_diag_log(const char *fmt, ...)
    fclose(f);
 }
 
+/* Log the ANB import's COHERENT_SYSTEM grant once, to the diagnostic file. */
+static void
+panvk_android_log_anb_coherent(struct panvk_device *dev)
+{
+   static bool logged = false;
+
+   if (logged || !pan_kmod_dev_is_kbase(dev->kmod.dev))
+      return;
+
+   logged = true;
+   panvk_diag_log("anb: COHERENT_SYSTEM %s",
+                  kbase_kmod_anb_coherent_granted(dev->kmod.dev) ? "granted" : "not granted");
+}
+
 bool
 panvk_android_is_gralloc_image(const VkImageCreateInfo *pCreateInfo)
 {
@@ -242,6 +256,8 @@ panvk_android_create_gralloc_image(VkDevice device,
       return panvk_error(device, result);
    }
 
+   panvk_android_log_anb_coherent(dev);
+
    *pImage = img_handle;
 
    return VK_SUCCESS;
@@ -276,6 +292,8 @@ panvk_android_get_wsi_memory(struct panvk_device *dev,
       vk_android_import_anb_memory(&dev->vk, &img->vk, anb, &dev->vk.alloc);
    if (result != VK_SUCCESS)
       return result;
+
+   panvk_android_log_anb_coherent(dev);
 
    *out_mem_handle = img->vk.anb_memory;
 

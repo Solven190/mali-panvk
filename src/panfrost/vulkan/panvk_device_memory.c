@@ -14,6 +14,7 @@
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
+#include "panvk_image.h"
 
 #include "pan_props.h"
 
@@ -103,7 +104,17 @@ panvk_AllocateMemory(VkDevice _device,
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
 
-      mem->bo = pan_kmod_bo_import(device->kmod.dev, fd_info->fd);
+      /* Coherent import for ANB images. */
+      uint32_t import_flags = 0;
+      const VkMemoryDedicatedAllocateInfo *dedicated_info =
+         vk_find_struct_const(pAllocateInfo->pNext, MEMORY_DEDICATED_ALLOCATE_INFO);
+      if (dedicated_info && dedicated_info->image != VK_NULL_HANDLE) {
+         VK_FROM_HANDLE(panvk_image, img, dedicated_info->image);
+         if (vk_image_is_android_native_buffer(&img->vk))
+            import_flags |= PAN_KMOD_BO_FLAG_IMPORT_COHERENT_SYSTEM;
+      }
+
+      mem->bo = pan_kmod_bo_import_flags(device->kmod.dev, fd_info->fd, import_flags);
       if (!mem->bo) {
          result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
          goto err_destroy_mem;

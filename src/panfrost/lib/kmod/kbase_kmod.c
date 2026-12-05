@@ -341,6 +341,9 @@ struct kbase_kmod_dev {
    struct list_head nc_bos;
    /* Whether the import diagnostic has been logged. */
    bool import_sync_logged;
+   /* ANB import: whether one ran, and whether COHERENT_SYSTEM was granted. */
+   bool anb_imported;
+   bool anb_coherent_granted;
 };
 
 static void kbase_queue_init(struct kbase_queue *q);
@@ -1153,7 +1156,7 @@ kbase_kmod_bo_wait(struct pan_kmod_bo *bo, int64_t timeout_ns, bool for_read_onl
 /* Called with dev->handle_to_bo.lock held. kbase has no handle namespace a dma-buf maps back
  * to, so every import is a new BO, registered under a handle of ours. */
 static struct pan_kmod_bo *
-kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
+kbase_kmod_bo_import_flags(struct pan_kmod_dev *dev, int fd, uint32_t flags)
 {
    struct kbase_kmod_dev *kbase_dev = container_of(dev, struct kbase_kmod_dev, base);
 
@@ -1167,12 +1170,16 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
    if (!bo)
       return NULL;
 
+   const bool coherent = flags & PAN_KMOD_BO_FLAG_IMPORT_COHERENT_SYSTEM;
+
    /* CPU and GPU read/write, SAME_VA. Not COHERENT_LOCAL: that is a property of memory kbase
     * allocates, and an import is the exporter's. */
    int dmabuf = fd;
    union kbase_ioctl_mem_import req;
    memset(&req, 0, sizeof(req));
    req.in.flags = 0xfull | BASE_MEM_SAME_VA;
+   if (coherent)
+      req.in.flags |= BASE_MEM_COHERENT_SYSTEM;
    req.in.phandle = (uint64_t)(uintptr_t)&dmabuf;
    req.in.type = BASE_MEM_IMPORT_TYPE_UMM;
    int ret = pan_kmod_ioctl(dev->fd, import_40 ? KBASE_IOCTL_MEM_IMPORT_40
@@ -1181,6 +1188,12 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
       ret = pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_IMPORT_40, &req);
       if (!ret)
          import_40 = true;
+   }
+   if (ret && coherent) {
+      /* Retry without the bit. */
+      req.in.flags &= ~BASE_MEM_COHERENT_SYSTEM;
+      ret = pan_kmod_ioctl(dev->fd, import_40 ? KBASE_IOCTL_MEM_IMPORT_40
+                                                : KBASE_IOCTL_MEM_IMPORT, &req);
    }
    if (ret) {
       mesa_loge("kbase: MEM_IMPORT of dma-buf fd %d failed (err=%d)", fd, errno);
@@ -1211,6 +1224,11 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
    bo->cpu_ptr = anchor;
    bo->dmabuf_fd = -1;
    bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+   bo->cpu_gpu_coherent = (req.out.flags & BASE_MEM_COHERENT_SYSTEM) != 0;
+   if (coherent) {
+      kbase_dev->anb_imported = true;
+      kbase_dev->anb_coherent_granted = bo->cpu_gpu_coherent;
+   }
    pan_kmod_bo_init(&bo->base, dev, NULL, pages * 4096, PAN_KMOD_BO_FLAG_IMPORTED,
                     p_atomic_inc_return(&kbase_dev->next_handle));
 
@@ -1221,6 +1239,23 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
    }
    *slot = &bo->base;
    return &bo->base;
+}
+
+static struct pan_kmod_bo *
+kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
+{
+   return kbase_kmod_bo_import_flags(dev, fd, 0);
+}
+
+/* Whether the ANB import was granted COHERENT_SYSTEM. */
+bool
+kbase_kmod_anb_coherent_granted(const struct pan_kmod_dev *dev)
+{
+   if (!pan_kmod_dev_is_kbase(dev))
+      return false;
+
+   const struct kbase_kmod_dev *kbase_dev = container_of(dev, struct kbase_kmod_dev, base);
+   return kbase_dev->anb_imported && kbase_dev->anb_coherent_granted;
 }
 
 /* ---- address space -------------------------------------------------------------------------
@@ -3363,6 +3398,7 @@ const struct pan_kmod_ops kbase_kmod_ops = {
    .bo_alloc = kbase_kmod_bo_alloc,
    .bo_free = kbase_kmod_bo_free,
    .bo_import = kbase_kmod_bo_import,
+   .bo_import_flags = kbase_kmod_bo_import_flags,
    .bo_export = kbase_kmod_bo_export,
    .bo_mmap = kbase_kmod_bo_mmap,
    .bo_munmap = kbase_kmod_bo_munmap,

@@ -188,14 +188,22 @@ pan_kmod_bo_put(struct pan_kmod_bo *bo)
 struct pan_kmod_bo *
 pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
 {
+   return pan_kmod_bo_import_flags(dev, fd, 0);
+}
+
+struct pan_kmod_bo *
+pan_kmod_bo_import_flags(struct pan_kmod_dev *dev, int fd, uint32_t flags)
+{
    struct pan_kmod_bo *bo;
 
    simple_mtx_lock(&dev->handle_to_bo.lock);
-   bo = dev->ops->bo_import(dev, fd);
+   if (dev->ops->bo_import_flags)
+      bo = dev->ops->bo_import_flags(dev, fd, flags);
+   else
+      bo = dev->ops->bo_import(dev, fd);
    if (bo)
       assert(p_atomic_read(&bo->refcnt) > 0);
    simple_mtx_unlock(&dev->handle_to_bo.lock);
-
 
    return bo;
 }

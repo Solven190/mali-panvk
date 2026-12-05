@@ -130,6 +130,9 @@ enum pan_kmod_bo_flags {
     * the KMD to force non-coherent mappings on IO coherent setup.
     */
    PAN_KMOD_BO_FLAG_IO_COHERENT = BITFIELD_BIT(7),
+
+   /* Import with BASE_MEM_COHERENT_SYSTEM. */
+   PAN_KMOD_BO_FLAG_IMPORT_COHERENT_SYSTEM = BITFIELD_BIT(8),
 };
 
 /* Allowed group priority flags. */
@@ -486,6 +489,12 @@ struct pan_kmod_ops {
     */
    struct pan_kmod_bo *(*bo_import)(struct pan_kmod_dev *dev, int fd);
 
+   /* Import a buffer object, as bo_import, with extra import flags.
+    * This method is optional. When absent, the import behaves as bo_import.
+    */
+   struct pan_kmod_bo *(*bo_import_flags)(struct pan_kmod_dev *dev, int fd,
+                                          uint32_t flags);
+
    /* Export buffer object. */
    int (*bo_export)(struct pan_kmod_bo *bo);
 
@@ -713,6 +722,8 @@ pan_kmod_bo_get_user_priv(const struct pan_kmod_bo *bo)
 }
 
 struct pan_kmod_bo *pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd);
+struct pan_kmod_bo *pan_kmod_bo_import_flags(struct pan_kmod_dev *dev, int fd,
+                                            uint32_t flags);
 
 static inline int
 pan_kmod_bo_export(struct pan_kmod_bo *bo)
