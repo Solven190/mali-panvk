@@ -71,7 +71,9 @@ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
                               struct panvk_push_set, set);
    } else if (!list_is_empty(&pool->push_sets) &&
               list_first_entry(&pool->push_sets, struct panvk_push_set,
-                               base.node)->base.node.next) {
+                               base.node)->base.node.next &&
+              list_first_entry(&pool->push_sets, struct panvk_push_set,
+                               base.node)->base.node.prev == &pool->push_sets) {
       push_set =
          list_first_entry(&pool->push_sets, struct panvk_push_set, base.node);
       list_del(&push_set->base.node);

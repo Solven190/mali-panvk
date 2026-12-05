@@ -302,6 +302,41 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
       }
    }
 
+   {
+      static bool logged = false;
+
+      if (!logged) {
+         const struct panvk_rendering_state *render =
+            &cmdbuf->state.gfx.render;
+         const struct vk_depth_stencil_state *ds =
+            &cmdbuf->vk.dynamic_graphics_state.ds;
+
+         bool is_anb = false;
+         for (unsigned i = 0; i < batch->fb.bo_count; i++) {
+            if (batch->fb.bos[i]->flags & PAN_KMOD_BO_FLAG_ANB) {
+               is_anb = true;
+               break;
+            }
+         }
+
+         if (!is_anb && batch->frag_jc.first_job &&
+             render->z_attachment.iview &&
+             render->fb.layout.rt_count >= 1) {
+            logged = true;
+            panvk_diag_log("depth: test=%d write=%d cmp=%d bounds=%d clear=%f load=%d fmt=%d stencil=%d color=%d cfmt=%d extent=%ux%u",
+                           ds->depth.test_enable, ds->depth.write_enable,
+                           ds->depth.compare_op, ds->depth.bounds_test.enable,
+                           render->fb.load.z.clear.depth,
+                           render->fb.load.z.in_bounds_load,
+                           render->z_attachment.fmt, ds->stencil.test_enable,
+                           render->fb.layout.rt_count,
+                           render->color_attachments.fmts[0],
+                           render->fb.layout.width_px,
+                           render->fb.layout.height_px);
+         }
+      }
+   }
+
    cmdbuf->cur_batch = NULL;
 #if PAN_ARCH < 10
    /* Job indices belong to a batch's chain. */
