@@ -11,6 +11,7 @@
 
 #include "genxml/gen_macros.h"
 
+#include "panvk_android.h"
 #include "panvk_buffer.h"
 #include "panvk_cmd_alloc.h"
 #include "panvk_cmd_buffer.h"
@@ -287,6 +288,14 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
                util_dynarray_append(&batch->jobs, job.cpu);
                pan_jc_add_job(&batch->frag_jc, MALI_JOB_TYPE_CACHE_FLUSH, true, true, 0, 0,
                               &job, false);
+               {
+                  static bool logged = false;
+
+                  if (!logged) {
+                     logged = true;
+                     panvk_diag_log("flush: ANB cache flush emitted");
+                  }
+               }
             }
             break;
          }
