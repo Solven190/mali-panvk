@@ -597,12 +597,10 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
 
    if (pan_kmod_dev_is_kbase(dev->kmod.dev) && submit->command_buffer_count) {
       unsigned cleaned = kbase_kmod_jm_clean_imports(dev->kmod.dev);
-      static bool logged = false;
+      static unsigned clean_count = 0;
 
-      if (!logged) {
-         logged = true;
-         panvk_diag_log("clean: nc_bos=%u", cleaned);
-      }
+      if (++clean_count % 600 == 0)
+         panvk_diag_log("clean: nc_bos=%u (sample %u)", cleaned, clean_count);
    }
 
    if (pan_kmod_dev_is_kbase(dev->kmod.dev) && !PANVK_DEBUG(TRACE) && !PANVK_DEBUG(DUMP) &&
