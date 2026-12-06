@@ -580,10 +580,6 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
 /* Diagnostic: last acquired ANB image */
 static VkImage diag_last_anb = VK_NULL_HANDLE;
 
-static bool
-panvk_diag_sample_anb(VkDevice device, VkImage image, double *mean,
-                      unsigned *nonzero);
-
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
                           VkSemaphore semaphore, VkFence fence)
@@ -612,18 +608,6 @@ panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
 
    VkResult result =
       vk_common_AcquireImageANDROID(device, image, nativeFenceFd, semaphore, fence);
-
-   /* Diagnostic: sample the just-acquired image (previous frame's content) */
-   {
-      static unsigned acquire_count = 0;
-      double mean = 0.0;
-      unsigned nonzero = 0;
-
-      if (++acquire_count % 60 == 0 &&
-          panvk_diag_sample_anb(device, image, &mean, &nonzero))
-         panvk_diag_log("acquire: img=%p anb mean=%.1f nonzero=%u",
-                        (void *)image, mean, nonzero);
-   }
 
    return result;
 }
@@ -665,79 +649,18 @@ panvk_diag_image_stats(const void *data, unsigned width, unsigned height,
    *nonzero = nz;
 }
 
-static bool
-panvk_diag_sample_anb(VkDevice device, VkImage image, double *mean,
-                      unsigned *nonzero)
-{
-   VK_FROM_HANDLE(panvk_image, img, image);
-
-   if (img->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR &&
-       img->vk.drm_format_mod != DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED)
-      return false;
-
-   uint32_t w = img->vk.extent.width;
-   uint32_t h = img->vk.extent.height;
-   if (w < 64 || h < 64)
-      return false;
-
-   unsigned bpp = vk_format_get_blocksize(img->vk.format);
-   if (bpp == 0)
-      return false;
-
-   void *host = malloc(64u * 64u * bpp);
-   if (!host)
-      return false;
-
-   const VkImageToMemoryCopy region = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
-      .pHostPointer = host,
-      .memoryRowLength = 0,
-      .memoryImageHeight = 0,
-      .imageSubresource = {
-         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-         .mipLevel = 0,
-         .baseArrayLayer = 0,
-         .layerCount = 1,
-      },
-      .imageOffset = {(int32_t)(w / 2 - 32), (int32_t)(h / 2 - 32), 0},
-      .imageExtent = {64, 64, 1},
-   };
-   const VkCopyImageToMemoryInfo info = {
-      .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
-      .srcImage = image,
-      .regionCount = 1,
-      .pRegions = &region,
-   };
-
-   VkResult result = panvk_CopyImageToMemory(device, &info);
-   if (result != VK_SUCCESS) {
-      free(host);
-      return false;
-   }
-
-   unsigned min, max;
-   panvk_diag_image_stats(host, 64, 64, bpp, mean, &min, &max, nonzero);
-   free(host);
-   return true;
-}
-
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_QueueSignalReleaseImageANDROID(VkQueue _queue,
                                      uint32_t waitSemaphoreCount,
                                      const VkSemaphore *pWaitSemaphores,
                                      VkImage image, int *pNativeFenceFd)
 {
-   VK_FROM_HANDLE(vk_queue, queue, _queue);
-   struct vk_device *device = queue->base.device;
    VkResult result;
 
    result = vk_common_QueueSignalReleaseImageANDROID(
       _queue, waitSemaphoreCount, pWaitSemaphores, image, pNativeFenceFd);
 
    /* Diagnostic */
-   static unsigned present_count = 0;
-   present_count++;
-
    char sems[128];
    sems[0] = '\0';
    unsigned n = 0;
@@ -754,20 +677,9 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue _queue,
       return result;
    }
 
-   if (present_count % 30 == 0 || *pNativeFenceFd < 0) {
-      double anb_mean = 0.0;
-      unsigned anb_nonzero = 0;
-      bool anb_ok = panvk_diag_sample_anb(vk_device_to_handle(device), image,
-                                          &anb_mean, &anb_nonzero);
-      panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d anb=%s mean=%.1f nonzero=%u",
-                     (void *)image, waitSemaphoreCount, sems,
-                     *pNativeFenceFd, anb_ok ? "ok" : "skip", anb_mean,
-                     anb_nonzero);
-   } else {
-      panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d",
-                     (void *)image, waitSemaphoreCount, sems,
-                     *pNativeFenceFd);
-   }
+   panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d",
+                  (void *)image, waitSemaphoreCount, sems,
+                  *pNativeFenceFd);
 
    return result;
 }
