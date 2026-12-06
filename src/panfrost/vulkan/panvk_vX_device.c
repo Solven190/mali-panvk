@@ -643,7 +643,11 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    device->vk.shader_ops = &panvk_per_arch(device_shader_ops);
    device->vk.check_status = panvk_device_check_status;
    device->vk.get_timestamp = panvk_device_get_timestamp;
-   device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
+   /* Leave copy_sync_payloads unset: the payload-copy fast path lets the
+    * ANB release fence signal before a later copy submit lands, so the
+    * present must go through QueueSubmit2 (queue-ordered).
+    */
+   device->vk.copy_sync_payloads = NULL;
 
    device->kmod.allocator = (struct pan_kmod_allocator){
       .zalloc = panvk_kmod_zalloc,

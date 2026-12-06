@@ -427,11 +427,14 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
                         &job, false);
          {
             static bool logged = false;
+            static unsigned flush_count = 0;
 
             if (!logged) {
                logged = true;
                panvk_diag_log("flush: cache flush emitted (compute)");
             }
+            if (++flush_count % 600 == 0)
+               panvk_diag_log("flush: compute flush count=%u", flush_count);
          }
       }
    }

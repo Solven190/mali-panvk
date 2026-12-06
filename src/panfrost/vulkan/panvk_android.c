@@ -580,6 +580,10 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
 /* Diagnostic: last acquired ANB image */
 static VkImage diag_last_anb = VK_NULL_HANDLE;
 
+static bool
+panvk_diag_sample_anb(VkDevice device, VkImage image, double *mean,
+                      unsigned *nonzero);
+
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
                           VkSemaphore semaphore, VkFence fence)
@@ -606,7 +610,22 @@ panvk_AcquireImageANDROID(VkDevice device, VkImage image, int nativeFenceFd,
       nativeFenceFd = -1;
    }
 
-   return vk_common_AcquireImageANDROID(device, image, nativeFenceFd, semaphore, fence);
+   VkResult result =
+      vk_common_AcquireImageANDROID(device, image, nativeFenceFd, semaphore, fence);
+
+   /* Diagnostic: sample the just-acquired image (previous frame's content) */
+   {
+      static unsigned acquire_count = 0;
+      double mean = 0.0;
+      unsigned nonzero = 0;
+
+      if (++acquire_count % 60 == 0 &&
+          panvk_diag_sample_anb(device, image, &mean, &nonzero))
+         panvk_diag_log("acquire: img=%p anb mean=%.1f nonzero=%u",
+                        (void *)image, mean, nonzero);
+   }
+
+   return result;
 }
 
 /* Diagnostic: last acquired ANB image */
