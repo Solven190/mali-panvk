@@ -364,35 +364,45 @@ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
    }
 
    if (batch->frag_jc.first_job) {
-      for (unsigned i = 0; i < batch->fb.bo_count; i++) {
-         if (batch->fb.bos[i]->flags & PAN_KMOD_BO_FLAG_ANB) {
-            struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, CACHE_FLUSH_JOB);
-            if (job.gpu) {
-               pan_section_pack(job.cpu, CACHE_FLUSH_JOB, PAYLOAD, cfg) {
-                  cfg.clean_shader_core_ls = true;
-                  cfg.invalidate_shader_core_ls = true;
-                  cfg.invalidate_shader_core_other = true;
-                  cfg.job_manager_clean = true;
-                  cfg.job_manager_invalidate = true;
-                  cfg.tiler_clean = true;
-                  cfg.tiler_invalidate = false;
-                  cfg.l2_clean = true;
-                  cfg.l2_invalidate = true;
-               }
+      struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, CACHE_FLUSH_JOB);
+      if (job.gpu) {
+         pan_section_pack(job.cpu, CACHE_FLUSH_JOB, PAYLOAD, cfg) {
+            cfg.clean_shader_core_ls = true;
+            cfg.invalidate_shader_core_ls = true;
+            cfg.invalidate_shader_core_other = true;
+            cfg.job_manager_clean = true;
+            cfg.job_manager_invalidate = true;
+            cfg.tiler_clean = true;
+            cfg.tiler_invalidate = false;
+            cfg.l2_clean = true;
+            cfg.l2_invalidate = true;
+         }
 
-               util_dynarray_append(&batch->jobs, job.cpu);
-               pan_jc_add_job(&batch->frag_jc, MALI_JOB_TYPE_CACHE_FLUSH, true, true, 0, 0,
-                              &job, false);
-               {
-                  static bool logged = false;
+         util_dynarray_append(&batch->jobs, job.cpu);
+         pan_jc_add_job(&batch->frag_jc, MALI_JOB_TYPE_CACHE_FLUSH, true, true, 0, 0,
+                        &job, false);
+         {
+            static bool logged_anb = false;
+            static bool logged_scene = false;
 
-                  if (!logged) {
-                     logged = true;
-                     panvk_diag_log("flush: ANB cache flush emitted");
+            if (!logged_anb || !logged_scene) {
+               bool is_anb = false;
+
+               for (unsigned i = 0; i < batch->fb.bo_count; i++) {
+                  if (batch->fb.bos[i]->flags & PAN_KMOD_BO_FLAG_ANB) {
+                     is_anb = true;
+                     break;
                   }
                }
+
+               if (is_anb && !logged_anb) {
+                  logged_anb = true;
+                  panvk_diag_log("flush: cache flush emitted (anb)");
+               } else if (!is_anb && !logged_scene) {
+                  logged_scene = true;
+                  panvk_diag_log("flush: cache flush emitted (scene)");
+               }
             }
-            break;
          }
       }
    }

@@ -101,7 +101,7 @@ bool pan_kmod_kbase_submit(struct pan_kmod_dev *dev,
                            const struct pan_kmod_kbase_atom *atoms, unsigned nr_atoms);
 
 /* Clean non-coherent dma-buf imports before a submit. */
-void kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev);
+unsigned kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev);
 
 /* Whether the ANB import was granted COHERENT_SYSTEM. False before any ANB import ran. */
 bool kbase_kmod_anb_coherent_granted(const struct pan_kmod_dev *dev);

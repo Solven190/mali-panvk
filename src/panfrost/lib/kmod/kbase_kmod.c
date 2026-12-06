@@ -1123,10 +1123,11 @@ kbase_kmod_bo_map_sync(struct pan_kmod_bo *bo, bool flush)
 }
 
 /* Clean non-coherent dma-buf imports before a submit. */
-void
+unsigned
 kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev)
 {
    struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
+   unsigned count = 0;
 
    simple_mtx_lock(&kdev->nc_lock);
    list_for_each_entry(struct kbase_kmod_bo, bo, &kdev->nc_bos, nc_link) {
@@ -1139,8 +1140,11 @@ kbase_kmod_jm_clean_imports(struct pan_kmod_dev *dev)
       } while (ret && (errno == EINTR || errno == EAGAIN));
       if (ret)
          mesa_logw_once("kbase: DMA_BUF_IOCTL_SYNC failed: %s", strerror(errno));
+      count++;
    }
    simple_mtx_unlock(&kdev->nc_lock);
+
+   return count;
 }
 
 static bool

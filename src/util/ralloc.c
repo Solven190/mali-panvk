@@ -35,6 +35,11 @@
 
 #include "ralloc.h"
 
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #define CANARY 0x5A1106
 
 #if defined(__LP64__) || defined(_WIN64)
@@ -313,6 +318,30 @@ unlink_block(ralloc_header *info)
    info->next = NULL;
 }
 
+#ifdef __linux__
+/* Child page probe */
+static int
+ralloc_child_backed(const ralloc_header *child)
+{
+   static long page_size = 0;
+   const void *field = (const void *) &child->next;
+   uintptr_t addr;
+   unsigned char vec;
+
+   if (page_size <= 0) {
+      page_size = sysconf(_SC_PAGESIZE);
+      if (page_size <= 0)
+         page_size = 4096;
+   }
+
+   addr = (uintptr_t) field & ~(uintptr_t) (page_size - 1);
+   if (mincore((void *) addr, (size_t) page_size, &vec) != 0)
+      return 0;
+
+   return vec & 1;
+}
+#endif
+
 static void
 unsafe_free(ralloc_header *info)
 {
@@ -320,6 +349,10 @@ unsafe_free(ralloc_header *info)
    ralloc_header *temp;
    while (info->child != NULL) {
       temp = info->child;
+#ifdef __linux__
+      if (!ralloc_child_backed(temp))
+         break;
+#endif
       info->child = temp->next;
       unsafe_free(temp);
    }

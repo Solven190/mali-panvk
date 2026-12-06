@@ -145,6 +145,14 @@ panvk_AllocateMemory(VkDevice _device,
          result = panvk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
          goto err_destroy_mem;
       }
+
+      if (shareable &&
+          pAllocateInfo->allocationSize >= (16ull << 20))
+         panvk_diag_log("placed: type=%u flags=0x%x wb_mmap=%d size=0x%llx",
+                        pAllocateInfo->memoryTypeIndex,
+                        type->propertyFlags,
+                        !!(bo_flags & PAN_KMOD_BO_FLAG_WB_MMAP),
+                        (unsigned long long) pAllocateInfo->allocationSize);
    }
 
    /* Always GPU-map at creation time. */
