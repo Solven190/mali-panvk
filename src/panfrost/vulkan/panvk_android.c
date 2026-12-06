@@ -649,12 +649,62 @@ panvk_diag_image_stats(const void *data, unsigned width, unsigned height,
    *nonzero = nz;
 }
 
+/* ANB visibility copy */
+static void
+panvk_anb_visibility_copy(VkDevice device, VkImage image)
+{
+   VK_FROM_HANDLE(panvk_image, img, image);
+
+   if (img->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR &&
+       img->vk.drm_format_mod != DRM_FORMAT_MOD_ARM_16X16_BLOCK_U_INTERLEAVED)
+      return;
+
+   uint32_t w = img->vk.extent.width;
+   uint32_t h = img->vk.extent.height;
+   if (w < 64 || h < 64)
+      return;
+
+   unsigned bpp = vk_format_get_blocksize(img->vk.format);
+   if (bpp == 0)
+      return;
+
+   void *host = malloc(64u * 64u * bpp);
+   if (!host)
+      return;
+
+   const VkImageToMemoryCopy region = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
+      .pHostPointer = host,
+      .memoryRowLength = 0,
+      .memoryImageHeight = 0,
+      .imageSubresource = {
+         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+         .mipLevel = 0,
+         .baseArrayLayer = 0,
+         .layerCount = 1,
+      },
+      .imageOffset = {(int32_t)(w / 2 - 32), (int32_t)(h / 2 - 32), 0},
+      .imageExtent = {64, 64, 1},
+   };
+   const VkCopyImageToMemoryInfo info = {
+      .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
+      .srcImage = image,
+      .regionCount = 1,
+      .pRegions = &region,
+   };
+
+   (void)panvk_CopyImageToMemory(device, &info);
+   free(host);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_QueueSignalReleaseImageANDROID(VkQueue _queue,
                                      uint32_t waitSemaphoreCount,
                                      const VkSemaphore *pWaitSemaphores,
                                      VkImage image, int *pNativeFenceFd)
 {
+   VK_FROM_HANDLE(vk_queue, queue, _queue);
+   struct vk_device *device = queue->base.device;
    VkResult result;
 
    result = vk_common_QueueSignalReleaseImageANDROID(
@@ -676,6 +726,8 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue _queue,
                      (void *)image, waitSemaphoreCount, sems, result);
       return result;
    }
+
+   panvk_anb_visibility_copy(vk_device_to_handle(device), image);
 
    panvk_diag_log("present: img=%p waits=%u sems=[%s] fd=%d",
                   (void *)image, waitSemaphoreCount, sems,
